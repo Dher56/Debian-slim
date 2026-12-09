@@ -1,76 +1,10 @@
-name: Build Riva Debian Arm64 Rootfs
+name: Test Runner
 
 on:
   workflow_dispatch:
 
 jobs:
-  build-debian:
+  test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - name: Build Debian arm64 rootfs
-        run: |
-          set -euo pipefail
-          rm -rf debian_work out /tmp/deb_build && mkdir -p debian_work out /tmp/deb_build
-          SUDO=""
-          command -v sudo >/dev/null 2>&1 && SUDO="sudo"
-
-          $SUDO apt-get update
-          $SUDO DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends debootstrap qemu-user-static binfmt-support ca-certificates curl tar gzip xz-utils
-          [ -x /usr/sbin/update-binfmts ] && $SUDO update-binfmts --enable qemu-aarch64 2>/dev/null || true
-
-          $SUDO debootstrap --arch=arm64 --variant=minbase bookworm debian_work http://deb.debian.org/debian
-
-          cleanup() {
-            $SUDO umount -lf debian_work/dev/pts debian_work/dev debian_work/proc debian_work/sys 2>/dev/null || true
-          }
-          trap cleanup EXIT
-
-          $SUDO cp -f /etc/resolv.conf debian_work/etc/resolv.conf
-          $SUDO mount --bind /dev debian_work/dev
-          $SUDO mkdir -p debian_work/dev/pts
-          $SUDO mount --bind /dev/pts debian_work/dev/pts
-          $SUDO mount -t proc proc debian_work/proc
-          $SUDO mount -t sysfs sysfs debian_work/sys
-
-          $SUDO chroot debian_work /bin/sh -c 'set -e; export DEBIAN_FRONTEND=noninteractive; apt-get update; apt-get install -y --no-install-recommends foot xterm mpv thunar pcmanfm firefox-esr wpasupplicant wireless-tools bluez dbus ca-certificates curl; apt-get clean; rm -rf /var/lib/apt/lists/* /usr/share/doc/* /usr/share/man/*'
-
-          cleanup
-          trap - EXIT
-
-          $SUDO mkdir -p debian_work/etc/wpa_supplicant debian_work/usr/local/bin debian_work/usr/share/applications debian_work/lib/modules debian_work/lib/firmware debian_work/var/log debian_work/home/user/Desktop debian_work/root/Desktop
-
-          LS_URL="$(curl -fsSL https://api.github.com/repos/localsend/localsend/releases/latest | grep -oE 'https://[^"]+linux[^"]*arm[-_]?64[^"]*\.tar\.gz' | head -n 1 || true)"
-          [ -n "$LS_URL" ] && $SUDO mkdir -p debian_work/opt/localsend && curl -fsSL "$LS_URL" -o /tmp/deb_build/ls.tar.gz && $SUDO tar -xzf /tmp/deb_build/ls.tar.gz -C debian_work/opt/localsend --strip-components=1 2>/dev/null || true
-          LS_BIN="$(find debian_work/opt/localsend -type f \( -name "localsend_app" -o -name "localsend" \) | head -n 1 || true)"
-          [ -n "$LS_BIN" ] && $SUDO chmod +x "$LS_BIN" && $SUDO ln -sf "/opt/localsend/${LS_BIN#debian_work/opt/localsend/}" debian_work/usr/local/bin/localsend
-
-          printf '#!/bin/sh\nfor t in /usr/bin/foot /usr/bin/xterm; do [ -x "$t" ] && exec "$t" "$@"; done\nexec /bin/sh -l\n' | $SUDO tee debian_work/usr/local/bin/terminal >/dev/null && $SUDO chmod 755 debian_work/usr/local/bin/terminal
-          printf '#!/bin/sh\nfor b in /usr/bin/firefox-esr /usr/bin/firefox /usr/bin/chromium; do [ -x "$b" ] && exec "$b" "$@"; done\n' | $SUDO tee debian_work/usr/local/bin/firefox >/dev/null && $SUDO chmod 755 debian_work/usr/local/bin/firefox
-          printf '#!/bin/sh\nfor fm in /usr/bin/thunar /usr/bin/pcmanfm; do [ -x "$fm" ] && exec "$fm" "$@"; done\nexec /usr/local/bin/terminal\n' | $SUDO tee debian_work/usr/local/bin/files-app >/dev/null && $SUDO chmod 755 debian_work/usr/local/bin/files-app
-
-          for item in "01-terminal|Terminal|/usr/local/bin/terminal|utilities-terminal" "02-firefox|Firefox|/usr/local/bin/firefox|firefox-esr" "03-localsend|LocalSend|/usr/local/bin/localsend|localsend" "04-mpv|Media (mpv)|/usr/bin/mpv --player-operation-mode=pseudo-gui|mpv" "05-files|Files|/usr/local/bin/files-app|system-file-manager"; do
-            IFS='|' read -r fn nm ex ic <<EOF
-$item
-EOF
-            printf '[Desktop Entry]\nVersion=1.0\nType=Application\nName=%s\nExec=%s\nIcon=%s\nTerminal=false\n' "$nm" "$ex" "$ic" | $SUDO tee "debian_work/usr/share/applications/${fn}.desktop" >/dev/null
-            $SUDO cp -f "debian_work/usr/share/applications/${fn}.desktop" debian_work/home/user/Desktop/ debian_work/root/Desktop/
-          done
-
-          find . -maxdepth 6 \( -iname "*wlan*.ko" -o -iname "*wcnss*.ko" -o -iname "*pronto*.ko" -o -iname "*cfg80211*.ko" -o -iname "*mac80211*.ko" \) ! -path "./.git/*" ! -path "./debian_work/*" ! -path "./out/*" -exec $SUDO cp -f {} debian_work/lib/modules/ \; 2>/dev/null || true
-          for d in firmware lib/firmware; do [ -d "$d" ] && $SUDO cp -rf "$d"/* debian_work/lib/firmware/ 2>/dev/null || true; done
-
-          printf 'ctrl_interface=/run/wpa_supplicant\nupdate_config=1\n\nnetwork={\n    ssid="AK"\n    psk="12378900"\n    key_mgmt=WPA-PSK\n}\n' | $SUDO tee debian_work/etc/wpa_supplicant/ak.conf >/dev/null
-          printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\n' | $SUDO tee debian_work/etc/resolv.conf >/dev/null
-
-          printf '#!/bin/sh\n{\necho "=== RIVA DEBIAN AUTO ==="; date\nfor d in "/lib/modules/$(uname -r)" /lib/modules; do [ -d "$d" ] && for k in "$d"/cfg80211*.ko "$d"/mac80211*.ko "$d"/wcnss*.ko "$d"/pronto*.ko "$d"/wlan*.ko; do [ -f "$k" ] && (modprobe "$(basename "$k" .ko)" 2>/dev/null || insmod "$k" 2>/dev/null || true); done; done\nip link set wlan0 up 2>&1 || true\npkill -f "wpa_supplicant.*wlan0" 2>/dev/null || true\nwpa_supplicant -B -i wlan0 -c /etc/wpa_supplicant/ak.conf 2>&1 || true\nsleep 3\n(dhclient wlan0 || udhcpc -i wlan0 || dhcpcd wlan0 || true) 2>&1\nrfkill unblock all 2>&1 || true\n(service bluetooth start 2>/dev/null || systemctl start bluetooth 2>/dev/null || bluetoothd 2>/dev/null || true)\nsleep 2\n(hciconfig hci0 up 2>/dev/null || btattach -B /dev/ttyMSM1 -P h4 -s 115200 >/dev/null 2>&1 || true)\nprintf "power on\\ntrust D9:36:30:0A:31:15\\nconnect D9:36:30:0A:31:15\\nquit\\n" | bluetoothctl 2>&1 || true\n} > /var/log/riva-auto.log 2>&1\n' | $SUDO tee debian_work/usr/local/bin/riva-auto.sh >/dev/null
-          $SUDO chmod 755 debian_work/usr/local/bin/riva-auto.sh
-          $SUDO rm -f debian_work/home/user/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml debian_work/root/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml 2>/dev/null || true
-
-          $SUDO tar -C debian_work -czf out/riva-debian-rootfs.tar.gz .
-          ls -lh out/riva-debian-rootfs.tar.gz
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: riva-debian-rootfs
-          path: out/riva-debian-rootfs.tar.gz
+      - run: echo "RUNNER_OK"
